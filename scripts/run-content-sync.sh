@@ -6,7 +6,10 @@ export PATH=/usr/local/bin:/usr/bin:/bin
 export TZ=Asia/Tokyo
 
 mode=${1:-plan}
-[[ "$mode" == plan || "$mode" == apply ]] || exit 2
+case "$mode" in
+    plan|apply|plan-updates|apply-updates) ;;
+    *) exit 2 ;;
+esac
 prod=/home/andbld/andbld.co.jp/public_html
 dev="$prod/dev-20260601.andbld.co.jp"
 runner=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -48,10 +51,13 @@ durl=$(restricted_query "$dev" "SELECT TRIM(TRAILING '/' FROM option_value) FROM
 [[ "$durl" == $'0\nhttps://dev-20260601.andbld.co.jp\nhttps://dev-20260601.andbld.co.jp' ]]
 
 inventory() {
-    local root=$1 prefix=$2
+    local root=$1 prefix=$2 raw_fields=
+    if [[ "${3:-}" == raw ]]; then
+        raw_fields="'title',p.post_title, 'body',p.post_content, 'excerpt',p.post_excerpt,"
+    fi
     restricted_query "$root" "SELECT JSON_OBJECT(
         'id',p.ID, 'type',p.post_type, 'slug',p.post_name, 'status',p.post_status,
-        'parent',p.post_parent,
+        'parent',p.post_parent, $raw_fields
         'thumb', COALESCE((SELECT MAX(CAST(m.meta_value AS UNSIGNED)) FROM ${prefix}postmeta m
                             WHERE m.post_id=p.ID AND m.meta_key='_thumbnail_id'),0),
         'thumbpath', COALESCE((SELECT MAX(a.meta_value) FROM ${prefix}postmeta m
@@ -66,6 +72,42 @@ inventory() {
           AND p.post_name<>'' AND p.post_status IN ('publish','draft','private','pending','future','trash')
         ORDER BY p.ID"
 }
+
+if [[ "$mode" == plan-updates || "$mode" == apply-updates ]]; then
+    baseline="$state/existing-content-baseline.json"
+    update_planner="$runner/plan-content-sync.py"
+    review="$state/existing-update-review-required"
+    [[ -s "$baseline" && ! -L "$baseline" ]]
+    inventory "$prod" "$pp" raw > "$job/production.jsonl"
+    inventory "$dev" "$dp" raw > "$job/before.jsonl"
+    python3 "$update_planner" --prepare-updates "$job/updates.json" \
+        "$baseline" "$job/production.jsonl" "$job/before.jsonl"
+    [[ "$mode" == apply-updates ]] || exit 0
+    [[ ! -e "$review" && ! -e "$state/review-required" ]]
+    if [[ "$(head -c 2 "$job/updates.json")" == '[]' ]]; then
+        echo 'UPDATE_SUMMARY updated=0'
+        exit 0
+    fi
+    /usr/bin/php8.3 -l "$runner/apply-existing-content.php"
+    user_id=$(wp83 --path="$dev" --skip-plugins --skip-themes user list --role=administrator --field=ID |
+        awk '/^[0-9]+$/ && !seen { print; seen=1 }')
+    [[ "$user_id" =~ ^[1-9][0-9]*$ ]]
+    wp83 --path="$dev" --skip-plugins --skip-themes db export "$job/development-before.sql" > "$job/backup.log" 2>&1
+    [[ -s "$job/development-before.sql" ]]
+    inventory "$prod" "$pp" raw > "$job/production-recheck.jsonl"
+    cmp -s "$job/production.jsonl" "$job/production-recheck.jsonl"
+    inventory "$dev" "$dp" raw > "$job/development-recheck.jsonl"
+    cmp -s "$job/before.jsonl" "$job/development-recheck.jsonl"
+    echo "${job##*/}" > "$review"
+    wp83 --path="$dev" --skip-plugins --user="$user_id" \
+        eval-file "$runner/apply-existing-content.php" "$job/updates.json" > "$job/update.log" 2>&1
+    inventory "$dev" "$dp" raw > "$job/after.jsonl"
+    python3 "$update_planner" --advance-baseline "$job/updates.json" \
+        "$baseline" "$job/production.jsonl" "$job/after.jsonl"
+    rm -- "$review"
+    exit 0
+fi
+
 inventory "$prod" "$pp" > "$job/production.jsonl"
 inventory "$dev" "$dp" > "$job/before.jsonl"
 planner="$runner/sync-content-batch.py"
