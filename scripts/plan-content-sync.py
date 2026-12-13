@@ -86,15 +86,49 @@ def seed_inventory(baseline_path, production_path, development_path):
         len(baseline), len(common) - len(baseline)))
 
 
+def review_inventory(baseline, production, development):
+    """Review existing articles; additions are planned by the running sync."""
+    if not baseline or not production or not development:
+        raise ValueError("Baseline and both published inventories must be non-empty")
+    decisions = {}
+    keys = baseline.keys() | (production.keys() & development.keys())
+    for key in sorted(keys):
+        old = baseline.get(key)
+        source = production.get(key)
+        target = development.get(key)
+        if source is None or target is None:
+            decision = "missing_or_ineligible"
+        elif source == target:
+            continue
+        elif old is None:
+            decision = "unbased_difference"
+        elif target == old:
+            decision = "update_candidate"
+        elif source == old:
+            decision = "development_changed"
+        else:
+            decision = "both_changed"
+        decisions[key] = decision
+    return decisions
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--seed-inventory", action="store_true",
-                        help="Record matching published fingerprints from paired runner inventories")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--seed-inventory", action="store_true",
+                      help="Record matching published fingerprints from paired runner inventories")
+    mode.add_argument("--review-inventory", action="store_true",
+                      help="Review existing articles using paired runner inventories and the baseline")
     for name in ("last_sync", "production", "development"):
         parser.add_argument(name, type=Path)
     paths = parser.parse_args()
     if paths.seed_inventory:
         seed_inventory(paths.last_sync, paths.production, paths.development)
+    elif paths.review_inventory:
+        decisions = review_inventory(manifest(paths.last_sync), published_inventory(paths.production),
+                                     published_inventory(paths.development))
+        print(json.dumps({"counts": dict(Counter(decisions.values())), "decisions": decisions},
+                         indent=2, ensure_ascii=False))
     else:
         print(json.dumps(plan(manifest(paths.last_sync), manifest(paths.production),
                               manifest(paths.development)), indent=2, ensure_ascii=False))
