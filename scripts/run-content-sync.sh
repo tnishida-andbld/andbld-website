@@ -88,7 +88,7 @@ user_id=$(wp83 --path="$dev" --skip-plugins --skip-themes user list --role=admin
 [[ "$user_id" =~ ^[1-9][0-9]*$ ]]
 skip=$(wp83 --path="$dev" --skip-plugins --skip-themes option get active_plugins --format=json |
     python3 -c 'import json,re,sys
-names=[s.split("/",1)[0].removesuffix(".php") for s in json.load(sys.stdin)]
+names=[re.sub(r"[.]php\Z", "", s.split("/", 1)[0]) for s in json.load(sys.stdin)]
 assert all(re.fullmatch(r"[A-Za-z0-9_-]+",n) for n in names)
 print(",".join(n for n in names if n != "wordpress-importer"))')
 settings=()
